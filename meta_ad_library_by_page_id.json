@@ -1,0 +1,131 @@
+{
+  "name": "Meta Ad Library - By Page ID",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "trigger-node",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"pageIds\": \"434174436675167\",\n  \"country\": \"DE\",\n  \"adType\": \"ALL\",\n  \"adActiveStatus\": \"ALL\",\n  \"maxAds\": 100,\n  \"accessToken\": \"YOUR_USER_ACCESS_TOKEN_HERE\"\n}",
+        "options": {}
+      },
+      "id": "config-node",
+      "name": "Configuration",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [460, 300],
+      "notesInFlow": true,
+      "notes": "CONFIGURE HERE:\n- pageIds: Comma-separated Facebook Page IDs (e.g., \"123456,789012\")\n- country: ISO country code (DE, FR, US, etc.)\n- adType: ALL (EU only) or POLITICAL_AND_ISSUE_ADS\n- adActiveStatus: ALL, ACTIVE, or INACTIVE\n- accessToken: Your User Access Token from Graph API Explorer"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://graph.facebook.com/v24.0/ads_archive",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "access_token",
+              "value": "={{ $json.accessToken }}"
+            },
+            {
+              "name": "search_page_ids",
+              "value": "={{ $json.pageIds }}"
+            },
+            {
+              "name": "ad_reached_countries",
+              "value": "={{ $json.country }}"
+            },
+            {
+              "name": "ad_type",
+              "value": "={{ $json.adType }}"
+            },
+            {
+              "name": "ad_active_status",
+              "value": "={{ $json.adActiveStatus }}"
+            },
+            {
+              "name": "limit",
+              "value": "={{ $json.maxAds }}"
+            },
+            {
+              "name": "fields",
+              "value": "id,page_id,page_name,ad_creation_time,ad_delivery_start_time,ad_delivery_stop_time,ad_snapshot_url,ad_creative_bodies,ad_creative_link_captions,ad_creative_link_descriptions,ad_creative_link_titles,currency,impressions,spend,publisher_platforms,languages,bylines,estimated_audience_size"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true
+            }
+          },
+          "neverError": true
+        }
+      },
+      "id": "http-request-node",
+      "name": "Fetch Ads by Page ID",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Process the API response\nconst response = $input.first().json;\n\n// Check for HTTP errors\nif (response.statusCode && response.statusCode >= 400) {\n  const errorBody = response.body?.error || response.body || {};\n  return [{\n    json: {\n      success: false,\n      error: {\n        statusCode: response.statusCode,\n        message: errorBody.message || 'HTTP Error',\n        type: errorBody.type || 'Unknown',\n        code: errorBody.code || response.statusCode,\n        fbtrace_id: errorBody.fbtrace_id || null,\n        troubleshooting: [\n          'Verify your User Access Token is valid (not expired)',\n          'Check token has ads_read permission',\n          'Confirm identity verification at facebook.com/ID',\n          'Verify Page ID is correct (numeric only)',\n          'For non-EU countries, use ad_type=POLITICAL_AND_ISSUE_ADS'\n        ]\n      }\n    }\n  }];\n}\n\n// Extract the data\nconst body = response.body || response;\nconst ads = body.data || [];\n\nif (ads.length === 0) {\n  return [{\n    json: {\n      success: true,\n      message: 'No ads found for this page',\n      possibleReasons: [\n        'Page has no active/archived ads matching criteria',\n        'Try ad_active_status=ALL to include inactive ads',\n        'For US/non-EU: Only political/issue ads are available',\n        'Page ID might be incorrect - verify at facebook.com/ads/library'\n      ],\n      query: {\n        pageIds: $('Configuration').first().json.pageIds,\n        country: $('Configuration').first().json.country,\n        adType: $('Configuration').first().json.adType,\n        adActiveStatus: $('Configuration').first().json.adActiveStatus\n      }\n    }\n  }];\n}\n\n// Format each ad\nconst formattedAds = ads.map(ad => ({\n  // Basic info\n  id: ad.id,\n  pageId: ad.page_id,\n  pageName: ad.page_name,\n  \n  // Timing\n  createdAt: ad.ad_creation_time,\n  startedAt: ad.ad_delivery_start_time,\n  stoppedAt: ad.ad_delivery_stop_time || null,\n  isActive: !ad.ad_delivery_stop_time,\n  \n  // Creative content\n  bodies: ad.ad_creative_bodies || [],\n  linkTitles: ad.ad_creative_link_titles || [],\n  linkDescriptions: ad.ad_creative_link_descriptions || [],\n  linkCaptions: ad.ad_creative_link_captions || [],\n  \n  // Performance (ranges)\n  impressions: ad.impressions ? {\n    lower: ad.impressions.lower_bound,\n    upper: ad.impressions.upper_bound\n  } : null,\n  spend: ad.spend ? {\n    lower: ad.spend.lower_bound,\n    upper: ad.spend.upper_bound\n  } : null,\n  estimatedAudience: ad.estimated_audience_size ? {\n    lower: ad.estimated_audience_size.lower_bound,\n    upper: ad.estimated_audience_size.upper_bound\n  } : null,\n  \n  // Metadata\n  currency: ad.currency,\n  platforms: ad.publisher_platforms || [],\n  languages: ad.languages || [],\n  bylines: ad.bylines || [],\n  \n  // Links\n  snapshotUrl: ad.ad_snapshot_url,\n  adLibraryUrl: `https://www.facebook.com/ads/library/?id=${ad.id}`\n}));\n\n// Summary stats\nconst activeCount = formattedAds.filter(a => a.isActive).length;\nconst inactiveCount = formattedAds.length - activeCount;\n\nreturn [{\n  json: {\n    success: true,\n    summary: {\n      totalAds: formattedAds.length,\n      activeAds: activeCount,\n      inactiveAds: inactiveCount,\n      pageId: $('Configuration').first().json.pageIds,\n      pageName: formattedAds[0]?.pageName || 'Unknown',\n      country: $('Configuration').first().json.country\n    },\n    ads: formattedAds,\n    pagination: body.paging || null\n  }\n}];"
+      },
+      "id": "format-results-node",
+      "name": "Format Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 300]
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Configuration",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Configuration": {
+      "main": [
+        [
+          {
+            "node": "Fetch Ads by Page ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Ads by Page ID": {
+      "main": [
+        [
+          {
+            "node": "Format Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [],
+  "triggerCount": 0
+}
